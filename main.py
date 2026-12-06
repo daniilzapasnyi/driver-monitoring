@@ -1,6 +1,10 @@
 """Stationary webcam demonstrator. Run --test without camera dependencies."""
-import argparse, csv, math, time
+import argparse
+import csv
+import math
+import time
 from collections import deque
+from pathlib import Path
 from statistics import median
 
 class Monitor:
@@ -35,21 +39,22 @@ class Monitor:
 
 def test():
     scenarios = [
-        ('A', lambda i: i % 30 in (10, 11), 'NO CLOSURE ALERT'),
-        ('B', lambda i: 580 <= i <= 600 or i % 40 in (10, 11), 'PROLONGED CLOSURE'),
-        ('C', lambda i: i % 30 in range(10, 17), 'ELEVATED'),
-        ('D', lambda i: None if i >= 570 else i % 30 in (10, 11), 'TRACKING UNAVAILABLE'),
-        ('E', lambda i: None if i >= 450 else i % 30 in (10, 11), 'TRACKING UNAVAILABLE'),
+        ('Normal blinks', lambda i: i % 30 in (10, 11), 'NO CLOSURE ALERT'),
+        ('Final two-second closure', lambda i: 580 <= i <= 600 or i % 40 in (10, 11), 'PROLONGED CLOSURE'),
+        ('Repeated 0.7-second closures', lambda i: i % 30 in range(10, 17), 'ELEVATED'),
+        ('Face missing for final three seconds', lambda i: None if i >= 570 else i % 30 in (10, 11), 'TRACKING UNAVAILABLE'),
+        ('Face missing for final fifteen seconds', lambda i: None if i >= 450 else i % 30 in (10, 11), 'TRACKING UNAVAILABLE'),
     ]
     for name, sequence, expected in scenarios:
         m=Monitor()
         for i in range(601):
             p,c,status=m.update(i/10,sequence(i))
         assert status==expected, (name,status)
-        if name=='A': assert abs(p-100*4/60)<1e-6
-        if name=='C': assert abs(p-100*14/60)<1e-6
-        if name=='E': assert p is None
-        print(name, 'estimate=',None if p is None else round(p,2),'coverage=',round(c*100,2),status)
+        if name=='Normal blinks': assert abs(p-100*4/60)<1e-6
+        if name=='Repeated 0.7-second closures': assert abs(p-100*14/60)<1e-6
+        if name=='Face missing for final fifteen seconds': assert p is None
+        estimate = 'unavailable' if p is None else f'{p:.2f}%'
+        print(f'{name} | Estimate: {estimate} | Coverage: {c:.2%} | {status}')
     m=Monitor()
     for i in range(16): result=m.update(i/10,True)
     assert result[2]=='PROLONGED CLOSURE'
@@ -64,11 +69,17 @@ def ear(lm,ids,w,h):
     width=math.dist(p[0],p[3]); return (math.dist(p[1],p[5])+math.dist(p[2],p[4]))/(2*width) if width>1 else None
 
 def camera(model,index):
-    import cv2, mediapipe as mp
-    from mediapipe.tasks.python import vision, BaseOptions
+    if not Path(model).is_file():
+        raise FileNotFoundError(f'Face Landmarker model not found: {model}')
+    import cv2
+    import mediapipe as mp
+    from mediapipe.tasks.python import BaseOptions, vision
+
     opts=vision.FaceLandmarkerOptions(base_options=BaseOptions(model_asset_path=model),running_mode=vision.RunningMode.VIDEO,num_faces=2)
     cap=cv2.VideoCapture(index)
-    if not cap.isOpened(): raise RuntimeError('Cannot open camera')
+    if not cap.isOpened():
+        cap.release()
+        raise RuntimeError(f'Cannot open camera {index}. Check the camera index and permissions.')
     start=time.monotonic(); last_ms=-1; refs=[[],[]]; closed_refs=[[],[]]; phase='open'; calibrated=None; monitor=Monitor(); state=False
     try:
         with vision.FaceLandmarker.create_from_options(opts) as detector, open('monitor.csv','w',newline='') as f:
@@ -98,7 +109,7 @@ def camera(model,index):
                         elif state is None: state=None
                     else: state=None
                     p,c,status=monitor.update(t,state); log.writerow([round(t,3),*vals,state,p,c,status])
-                    cv2.putText(frame,f'Eye closure: {p:.1f}%' if p is not None else 'Eye closure: collecting data', (12,60),cv2.FONT_HERSHEY_SIMPLEX,.6,(255,255,255),2)
+                    cv2.putText(frame,f'Eye closure: {p:.1f}%' if p is not None else 'Eye closure: estimate unavailable', (12,60),cv2.FONT_HERSHEY_SIMPLEX,.6,(255,255,255),2)
                 cv2.putText(frame,status,(12,30),cv2.FONT_HERSHEY_SIMPLEX,.6,(255,255,255),2)
                 cv2.imshow('Driver Monitoring - Stationary Demo',frame); key=cv2.waitKey(1)&255
                 if key==ord('q'): break
@@ -110,5 +121,15 @@ def camera(model,index):
     finally: cap.release(); cv2.destroyAllWindows()
 
 if __name__=='__main__':
-    ap=argparse.ArgumentParser(); ap.add_argument('--test',action='store_true'); ap.add_argument('--model',default='face_landmarker.task'); ap.add_argument('--camera',type=int,default=0); a=ap.parse_args()
-    test() if a.test else camera(a.model,a.camera)
+    parser = argparse.ArgumentParser(description='Stationary webcam eye-closure demonstration.')
+    parser.add_argument('--test', action='store_true', help='Run synthetic checks without a webcam.')
+    parser.add_argument('--model', default='face_landmarker.task', help='Path to the Face Landmarker model.')
+    parser.add_argument('--camera', type=int, default=0, help='OpenCV camera index.')
+    args = parser.parse_args()
+    if args.test:
+        test()
+    else:
+        try:
+            camera(args.model, args.camera)
+        except (FileNotFoundError, ImportError, RuntimeError) as error:
+            parser.exit(1, f'Error: {error}\n')

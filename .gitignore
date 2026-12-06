@@ -1,0 +1,17 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+.env.*
+*.task
+*.csv
+*.log
+logs/
+profiles/
+recordings/
+screenshots/
+*.mp4
+*.avi
+*.mov
